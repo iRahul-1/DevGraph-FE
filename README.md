@@ -1,21 +1,42 @@
 # DevGraph AI — Frontend
 
-React + Vite frontend for DevGraph AI. It answers one question: given the skills you already
-have and the role you want, what should you learn next, and in what order?
+> **One question, answered from a graph:**
+> _Given the skills you already have and the role you want — what should you learn next, and in what order?_
 
-The API contract it is built against is [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md) —
-every request and response there was captured from the running backend and is treated as
-authoritative.
+A React + Vite frontend for DevGraph AI. The data lives in a graph database, so relationships
+_are_ the product: a role **requires** skills, skills are **prerequisites of** other skills,
+skills **use** technologies, resources **teach** skills. This UI makes those edges visible
+instead of flattening them into checklists.
+
+The API contract is [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md) — every request and
+response in it was captured from the live backend and is treated as authoritative.
+
+---
+
+## Table of contents
+
+- [Quick start](#quick-start)
+- [The port is not negotiable](#-the-port-is-not-negotiable)
+- [What the data looks like](#what-the-data-looks-like)
+- [The user journey](#the-user-journey)
+- [Features, screen by screen](#features-screen-by-screen)
+- [How the code is arranged](#how-the-code-is-arranged)
+- [Five API details this app is built around](#five-api-details-this-app-is-built-around)
+- [Tests](#tests)
+- [Scripts](#scripts)
+- [Security note on token storage](#security-note-on-token-storage)
+
+---
 
 ## Quick start
 
 ```bash
 npm install
 cp .env.example .env     # VITE_API_BASE_URL=http://localhost:8080
-npm run dev              # http://localhost:5173
+npm run dev              # -> http://localhost:5173
 ```
 
-The backend must be running first:
+Start the backend **first** and confirm it is healthy:
 
 ```bash
 ./mvnw spring-boot:run
@@ -23,19 +44,25 @@ curl http://localhost:8080/api/health/db
 # {"status":"UP","graphDatabase":"REACHABLE","aiAssistant":"CONFIGURED"}
 ```
 
-If `graphDatabase` is not `REACHABLE`, fix that before debugging anything here — the symptoms
-look like frontend bugs but are not.
+> If `graphDatabase` is not `REACHABLE`, fix that before debugging anything here. The symptoms
+> look like frontend bugs and are not. The app shows a red **"Graph DB unreachable"** badge in
+> the header when this happens, so you find out immediately.
 
-## The port is not negotiable
+---
 
-**The dev server must run on `http://localhost:5173`.** The backend's CORS allow-list is
-exact — no wildcard — and credentials are enabled. `5173` is what it permits by default.
+## ⚠️ The port is not negotiable
 
-`vite.config.js` sets `strictPort: true` for this reason: a port clash fails loudly instead of
-silently moving to 5174, where every request would fail as an opaque browser CORS error with
-no backend log to explain it.
+```
+   ✅  http://localhost:5173  ──────►  backend accepts   (in FRONTEND_URL allow-list)
+   ❌  http://localhost:5174  ──✗───►  opaque CORS error (no backend log, no clue)
+```
 
-To use another port, change the backend instead and restart it:
+The backend's CORS allow-list is **exact** — no wildcard, credentials enabled — and `5173` is
+what it permits by default. `vite.config.js` therefore sets `strictPort: true`: a port clash
+fails loudly instead of silently sliding to 5174, where every single request would fail with a
+browser CORS error and no server-side trace.
+
+To use a different port, change the **backend** and restart it:
 
 ```yaml
 # config/application-local.yml
@@ -43,112 +70,431 @@ frontend:
   url: http://localhost:3000 # comma-separate multiple origins; wildcards are not supported
 ```
 
-## Backend environment it depends on
+**Backend environment this app depends on:**
 
-| Variable                     | Used for                                                                    |
-| ---------------------------- | --------------------------------------------------------------------------- |
-| `FRONTEND_URL`               | CORS allow-list. Must contain this app's exact origin.                       |
-| Neo4j connection settings    | Everything. `/api/health/db` reports `graphDatabase: REACHABLE` when correct. |
-| AI provider key              | Optional. Without it `/api/ai/advice` still returns 200 with a graph-derived answer. |
+| Variable                  | Why it matters here                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `FRONTEND_URL`            | CORS allow-list. Must contain this app's exact origin.                               |
+| Neo4j connection settings | Everything. `/api/health/db` reports `graphDatabase: REACHABLE` when correct.        |
+| AI provider key           | Optional. Without it `/api/ai/advice` still returns 200 with a graph-derived answer. |
 
-## Scripts
+---
 
-| Command                | Does                                    |
-| ---------------------- | --------------------------------------- |
-| `npm run dev`          | Dev server on 5173                      |
-| `npm run build`        | Production build into `dist/`           |
-| `npm run preview`      | Serve the built output                  |
-| `npm test`             | Vitest run, once                        |
-| `npm run test:watch`   | Vitest in watch mode                    |
-| `npm run lint`         | ESLint                                  |
-| `npm run format`       | Prettier, write                         |
+## What the data looks like
 
-## Architecture
+Every screen in this app is a different lens on the same five node types and five edge types.
+
+```mermaid
+graph LR
+    U["👤 User<br/><i>you</i>"] -->|HAS_SKILL| S1["🟢 Java"]
+    U -->|TARGETS| R["🔵 Java Backend Developer"]
+    R -->|REQUIRES| S1
+    R -->|REQUIRES| S2["🟢 Spring Boot"]
+    R -->|REQUIRES| S3["🟢 REST APIs"]
+    S1 -->|PREREQUISITE_OF| S2
+    S2 -->|PREREQUISITE_OF| S3
+    S2 -->|USES| T["🟠 Spring Boot<br/><i>technology</i>"]
+
+    classDef user fill:#a855f7,stroke:#7e22ce,color:#fff
+    classDef role fill:#3369ff,stroke:#1c48f5,color:#fff
+    classDef skill fill:#22c55e,stroke:#15803d,color:#fff
+    classDef tech fill:#f59e0b,stroke:#b45309,color:#fff
+    class U user
+    class R role
+    class S1,S2,S3 skill
+    class T tech
+```
+
+**Directions are semantic, so the UI always draws arrows:**
+
+| Edge              | Reads as                | Colour in the graph view |
+| ----------------- | ----------------------- | ------------------------ |
+| `HAS_SKILL`       | you → a skill you have  | 🟢 green, solid          |
+| `TARGETS`         | you → the role you want | 🟣 purple, solid         |
+| `REQUIRES`        | role → a skill it needs | 🔵 blue, dashed          |
+| `PREREQUISITE_OF` | skill → what it unlocks | 🟠 orange, solid         |
+| `USES`            | skill → a technology    | ⚪ slate, dotted         |
+
+`PREREQUISITE_OF` points **in learning order** — that single fact is what makes the dashboard's
+ordered stepper meaningful.
+
+---
+
+## The user journey
+
+```mermaid
+flowchart TD
+    A([Land on /login]) --> B{Have an account?}
+    B -->|No| C["/register<br/>name · email · password"]
+    B -->|Yes| D["/login"]
+    C -->|"201, no token<br/>→ auto-login"| E{Target role set?}
+    D --> E
+    E -->|No| F["/onboarding<br/>1. pick a role<br/>2. tick current skills"]
+    E -->|Yes| G(["/dashboard"])
+    F --> G
+    G --> H["/skills<br/>browse & traverse"]
+    G --> I["/graph<br/>explore visually"]
+    G --> J["/learning-path<br/>plan A → B"]
+    G --> K["AI panel<br/>ask why"]
+
+    style G fill:#1c48f5,stroke:#8eb7ff,color:#fff
+    style F fill:#182fb6,stroke:#8eb7ff,color:#fff
+```
+
+A brand-new account has `targetRole: null` and zero skills. **That empty state is what a first
+user actually sees**, so it was built first, not last — every screen has a designed version of
+"you have nothing yet" that points at the next useful action.
+
+---
+
+## Features, screen by screen
+
+### 1 · Sign up and sign in — `/register`, `/login`
+
+```
+┌─────────────────────────────┬──────────────────────────────────┐
+│  ◆ DevGraph AI              │                                  │
+│                             │   What should I learn next,      │
+│  Create your account        │   and in what order?             │
+│                             │                                  │
+│  Name    [ Ada Lovelace   ] │   ① Pick a role, mark what       │
+│  Email   [ you@example.com] │      you already know            │
+│          ⚠ Email already    │   ② Get an ordered path,         │
+│            registered.      │      prerequisites first         │
+│  Password[ ●●●●●●●●●●     ] │   ③ Explore the graph and        │
+│          8 to 128 chars     │      ask the AI why              │
+│                             │                                  │
+│  [     Create account     ] │                                  │
+└─────────────────────────────┴──────────────────────────────────┘
+```
+
+- **Register auto-logs you in.** `POST /api/auth/register` returns `201` with a message and
+  **no token**, so `signUp()` chains the login call itself — the user never sees two steps.
+- **Validation mirrors the backend** (name 2–100, valid email, password 8–128) so obvious
+  mistakes never cost a round trip. A `400` still wins: its `details` map is applied
+  field-by-field on top.
+- **`409` lands on the email field** as _"Email already registered."_
+- **A `401` on login says one neutral thing** — _"Invalid email or password."_ The backend
+  deliberately returns an identical message for a wrong password and an unknown email, and the
+  UI never leaks which half was wrong. There is a test asserting the message contains no hint.
+- You are returned to **whatever route you originally asked for** after signing in.
+
+### 2 · Onboarding — `/onboarding`
+
+Two steps, shown only while `targetRole` is `null`. Anyone who already has one is redirected
+straight to the dashboard.
+
+```
+ Step 1 of 2                              Step 2 of 2
+ Which role are you working toward?       What do you already know?
+
+ ┌────────────────┐ ┌────────────────┐    [ 🔍 search skills…  ]  4 selected
+ │ Java Backend   │ │ Full Stack     │
+ │ Developer      │ │ Developer      │    LANGUAGE
+ │ Backend dev…   │ │ End-to-end…    │    (Java) (Python) (TypeScript)
+ │ 9 required     │ │ 11 required    │    DATA
+ └────────────────┘ └────────────────┘    (SQL) (Apache Spark)
+ ┌────────────────┐ ┌────────────────┐    FRAMEWORK
+ │ Data Engineer  │ │ DevOps Eng.    │    (Spring Boot) (React)
+ └────────────────┘ └────────────────┘
+                          [Continue]      [Skip for now] [Go to dashboard]
+```
+
+- Role cards show the **live required-skill count**, fetched per card so the list never blocks.
+- The skill picker is **searchable and grouped by category**, matching name, category _and_
+  description.
+- Skills you already have are **pre-ticked**, so re-entering the flow is never destructive.
+- Adding a skill is idempotent server-side, so selections are fired without checking state first.
+
+### 3 · Dashboard — `/dashboard` ⭐ the main screen
+
+```
+ Target role
+ Java Backend Developer                    [Role details] [Change role]
+ Backend developer specializing in Java and Spring…
+
+ ┌──────────────────────────────────────────┐  ┌────────────────────────┐
+ │    ╭─────╮   Progress to this role       │  │ ✦ Ask the assistant    │
+ │   ╱  29%  ╲  2 of 9 required skills      │  │ Grounded in your graph │
+ │   ╲ 2 / 9 ╱  covered. 7 to go, starting  │  │                        │
+ │    ╰─────╯   with Git.                   │  │ (What should I learn   │
+ │              [See it in the graph]       │  │  next?) (What am I     │
+ └──────────────────────────────────────────┘  │  missing?) (Java →     │
+                                                │  Microservices?)      │
+ Your next steps                                │                        │
+ Ordered by the graph: prerequisites first      │ [ your question…     ] │
+ ┌──────────────────────────────────────────┐  │              0/1000    │
+ │ ①  Git                    ← Start here   │  │              [  Ask  ] │
+ │ ②  PostgreSQL                            │  │ ─────────────────────  │
+ │ ③  Spring Boot                           │  │ **To work toward your  │
+ │ ④  REST APIs                             │  │ target role…**         │
+ │ ⑤  Microservices                         │  │ Recommended next       │
+ │ ⑥  Docker                                │  │ (PostgreSQL) (Spring…) │
+ │ ⑦  Kafka                                 │  │ Why                    │
+ └──────────────────────────────────────────┘  │ • PostgreSQL builds on │
+                                                │   SQL, which you have  │
+ Skills you have           [Add skills]         └────────────────────────┘
+ (Java ×) (SQL ×)
+```
+
+- **The stepper order is sacred.** `missingSkills` arrives topologically sorted by the backend —
+  prerequisites first — and is rendered in exactly that order. A test asserts the rendered DOM
+  order matches the payload and is _not_ alphabetical, so a well-meaning `.sort()` cannot creep
+  in later.
+- **Progress ring** = `currentSkills` ÷ `(currentSkills + missingSkills)`, i.e. how much of this
+  specific role you already cover.
+- **Every gap name is clickable** where it resolves to a real skill; names that do not resolve
+  degrade to a plain chip rather than a broken link.
+- **Skill chips remove optimistically** and roll back if the server disagrees.
+- **No target role?** The whole screen becomes a purposeful empty state pointing at role
+  selection, with your existing skills still shown so nothing feels lost.
+
+### 4 · The AI assistant panel
+
+Docked in the dashboard sidebar, and reusable anywhere.
+
+```
+ ✦ Ask the assistant
+ (What should I learn next?) (What skills am I missing?)
+ (Give me a learning path from Java to Microservices.)
+```
+
+- Sends **only** `{ question }` — the backend derives you from the JWT.
+- **`answer` is Markdown**, rendered with `react-markdown` + `rehype-sanitize`. Plain text would
+  look broken; unsanitised HTML would be a hole.
+- **`recommendedSkills` become clickable chips**, `reasoning` becomes a bulleted "Why".
+- Responses take **2–10s**: a skeleton runs, the submit button disables, and presets grey out.
+- **A `503 AI_UNAVAILABLE` is contained.** The panel shows its own retry button and says so —
+  every other part of the page keeps working.
+
+### 5 · Skill catalogue — `/skills` and `/skills/:skillId`
+
+```
+ Skills                          [🔍 search]  (All)(Language)(Data)(Framework)…
+
+ LANGUAGE  3
+ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+ │ Java  ✓ have │ │ Python       │ │ TypeScript   │
+ │ JVM language │ │ …            │ │ …            │
+ │ Prereqs →    │ │ Prereqs →    │ │ Prereqs →    │
+ │    [Remove]  │ │ [I know this]│ │ [I know this]│
+ └──────────────┘ └──────────────┘ └──────────────┘
+```
+
+The detail page is where traversal happens — **that traversal is the product**:
+
+```
+ Skills / Spring Boot
+ Spring Boot  (Framework)  (In your skills)      [Path to here] [I know this]
+
+ ┌─────────────────────────┐  ┌─────────────────────────┐
+ │ Learn before            │  │ Opens up                │
+ │ prerequisites, first    │  │ available after this     │
+ │  → Java          ›      │  │  → REST APIs      ›      │
+ └─────────────────────────┘  └─────────────────────────┘
+
+ ┌───────────────────────────────────────┐  ┌──────────────────┐
+ │ Resources                             │  │ Technologies     │
+ │ 📄 Spring Boot Docs      [DOCS]   ↗   │  │ Java             │
+ │ 📖 Building a REST API   [GUIDE]  ↗   │  │ Spring Boot      │
+ └───────────────────────────────────────┘  └──────────────────┘
+```
+
+- **Prerequisites and unlocks are links**, so you can walk the graph skill by skill.
+- **Resources carry a per-type icon** — `DOCUMENTATION | GUIDE | TUTORIAL | ARTICLE | BOOK` —
+  and open in a new tab with `rel="noopener noreferrer"`.
+- A bad id in the URL renders **"No such skill"**, not a crash.
+
+### 6 · Roles — `/roles`, `/roles/:roleId`, `/roles/:roleId/skill-tree`
+
+- Cards show description, **required-skill count**, and how many companies are hiring.
+- Detail lists required skills **grouped by category** — which is honest, because
+  `requiredSkills` is sorted by category then name, _not_ learning order. Skills you already
+  have are ticked green.
+- **"Set as my target role"** from anywhere; the dashboard and gap refresh automatically.
+- **Skill tree** opens the same graph explorer rooted at the role — explore a career path
+  _before_ committing to it.
+
+### 7 · Graph explorer — `/graph`
+
+```
+ Your graph                          38 nodes and 61 relationships around you
+
+ NODES         (You)(Job role)(Skill)(Technology)      ← click to filter
+ RELATIONSHIPS (has skill)(targets)(requires)(prerequisite of)(uses)
+
+ ┌──────────────────────────────────────────┐  ┌──────────────────────┐
+ │              🟠                          │  │ SKILL                │
+ │          ╱   │                           │  │ Spring Boot (Framew) │
+ │      🟢──────🟢───────🟢                 │  │ Opinionated Spring…  │
+ │     ╱        │         ╲                 │  │ Learn before         │
+ │  👤──────────🔵──────────🟢              │  │ (Java)               │
+ │     ╲                   ╱                │  │ Opens up             │
+ │      🟢────────────────🟢                │  │ (REST APIs)          │
+ │                                          │  │ Open full skill page │
+ │                        [Fit to view]     │  └──────────────────────┘
+ └──────────────────────────────────────────┘
+```
+
+- **Force-directed and interactive**: drag nodes, scroll to zoom, click to focus.
+- **Colour by node type**, **style + arrow by edge type**, with a legend that doubles as a
+  **filter** — toggle any node or relationship kind off and the layout re-settles.
+- **Hover highlights a node's immediate neighbourhood** and dims the rest, which is what makes a
+  dense graph readable.
+- **Clicking a Skill node opens its detail panel** in place, with prerequisites and unlocks still
+  clickable.
+- Labels appear as you zoom in; the User and JobRole nodes stay labelled at every zoom level.
+- Below 768px a note suggests a desktop screen, but the view still works.
+
+> The backend guarantees unique node ids, de-duplicated edges, no dangling endpoints, and a
+> bounded payload (depth 4, 100 paths) — so there is no defensive filtering here, only a
+> defensive **copy**, because the force-graph library mutates the objects it is handed and the
+> query cache must not be one of them.
+
+### 8 · Learning path — `/learning-path`
+
+```
+ From [ Java ▾ ]   [Swap]   To [ Microservices ▾ ]
+
+ (3 hops)  4 skills including both ends.
+
+ ┌──────────┐   ┌──────────────┐   ┌──────────────┐   ┌────────────────┐
+ │ Step 1   │ → │ Step 2       │ → │ Step 3       │ → │ Step 4         │
+ │ Java     │   │ Spring Boot  │   │ REST APIs    │   │ Microservices  │
+ │ Language │   │ Framework    │   │ Architecture │   │ Architecture   │
+ └──────────┘   └──────────────┘   └──────────────┘   └────────────────┘
+```
+
+- Endpoints live in the **URL**, so a path is linkable — the skill detail page deep-links here
+  with `?to=<skillId>`.
+- **`{"length": 0, "steps": []}` is a success, not an error.** It means "not connected within
+  five hops" and renders as an informative **"No known path"** empty state. Try
+  `React → Kafka` to see it.
+- A `404` (dead id) reads as guidance, not a failure. Picking the same skill twice is prevented
+  in the UI, since the backend answers that with a `400`.
+
+---
+
+## How the code is arranged
 
 ```
 src/
-  api/        fetch client + one module per resource (auth, users, roles, skills, graph, ai)
-  api/shapes.js  JSDoc @typedef for every backend DTO, plus the normalisers
-  hooks/      TanStack Query hooks wrapping the api modules
-  components/ presentational, reusable
-  features/   one folder per screen
-  routes/     ProtectedRoute / PublicOnlyRoute
-  lib/        auth storage, error mapping, skill name to id resolution, query keys
+├── api/            one module per resource + the single fetch client
+│   ├── client.js       ← the ONLY place fetch is called
+│   └── shapes.js       ← JSDoc @typedef for every DTO + normalisers
+├── hooks/          TanStack Query hooks wrapping the api modules
+├── components/     presentational and reusable (ui, GraphExplorer, SkillChip…)
+├── features/       one folder per screen
+├── routes/         ProtectedRoute / PublicOnlyRoute
+└── lib/            auth storage, error mapping, name→id resolution, query keys
 ```
 
-Rules the code holds to:
+**How one request flows:**
 
-- **One fetch wrapper** ([src/api/client.js](src/api/client.js)). It attaches the bearer token,
-  parses the standard error envelope, and throws an `ApiError` carrying
-  `{ error, message, details, status }`.
-- **Components never call fetch.** Always through a TanStack Query hook.
-- **Any 401 clears the token and redirects to `/login`.** There is no refresh endpoint, so a
-  retry can only fail again.
+```mermaid
+flowchart LR
+    C["Component"] --> H["useSkillGap()<br/><i>TanStack Query</i>"]
+    H --> M["api/users.js"]
+    M --> N["normaliseSkillGap()"]
+    M --> F["api/client.js<br/><i>+ Bearer token</i>"]
+    F --> B[("Backend<br/>:8080")]
+    F -.->|"401"| X["clear token<br/>→ /login"]
+    F -.->|"error envelope"| E["throw ApiError<br/>{error, message,<br/>details, status}"]
+```
 
-### No compiler, so two things stand in for one
+Three rules the code holds to:
 
-This is plain JavaScript — no TypeScript, no build-step type checking. Two habits replace it:
+1. **One fetch wrapper.** [src/api/client.js](src/api/client.js) attaches the bearer token,
+   parses the standard error envelope, and throws an `ApiError` carrying
+   `{ error, message, details, status }`.
+2. **Components never call fetch.** Always through a TanStack Query hook.
+3. **Any 401 clears the token and redirects to `/login`.** There is no refresh endpoint, so a
+   retry could only fail again.
 
-1. **`api/shapes.js` carries a JSDoc `@typedef` for every DTO** in the contract, referenced from
-   each api function's `@returns`. VS Code and WebStorm give autocomplete and inline docs from
-   these with zero build step.
-2. **Every api module normalises before returning.** Arrays default to `[]`, `targetRole`
-   defaults to `null`. This is what lets a component write `profile.skills.map(...)` without a
-   guard on every access, and it is covered by tests.
+### No compiler — so two habits replace it
 
-## Integration details this code is deliberately built around
+This is plain JavaScript: no TypeScript, no build-step type checking. Instead:
 
-These are the five things in the contract that break a naive implementation:
+| Instead of a compiler          | The app does this                                                                                                                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Static types on every response | `api/shapes.js` holds a **JSDoc `@typedef` for every DTO**, referenced from each api function's `@returns`. VS Code and WebStorm give autocomplete and inline docs with zero build step.        |
+| Compile-time null safety       | **Every api module normalises before returning** — arrays default to `[]`, `targetRole` to `null`. That is what lets a component write `profile.skills.map(...)` with no guard on every access. |
 
-1. **`skill-gap` and `recommendedSkills` return skill _names_, not ids.** `GET /api/skills` is
-   fetched once with an infinite `staleTime` and turned into a `Map<name, Skill>` by
-   [src/lib/skillIndex.js](src/lib/skillIndex.js). A name that does not resolve degrades to a
-   non-clickable chip rather than a broken link.
-2. **Register does not log you in.** `POST /api/auth/register` returns 201 with no token, so
-   `signUp()` chains the login call itself.
-3. **`targetRole` is `null` until the user picks one.** That empty state is what a brand-new
-   account sees first, so the dashboard is built around it rather than treating it as an error.
-4. **`DELETE /api/users/me/skills/{id}` returns 204 with an empty body.** The client returns
-   `null` for 204 and never calls `response.json()` on it.
-5. **`missingSkills` is topologically sorted server-side** — prerequisites first. It is rendered
-   as an ordered stepper in exactly the order it arrives. A test asserts the rendered DOM order
-   matches the payload and is _not_ alphabetical, so a well-meaning sort cannot creep in later.
+The normalisers are covered by tests against `null`, missing fields, and entirely absent
+payloads.
 
-One more worth knowing: `GET /api/skills/learning-path` returning `{"length": 0, "steps": []}`
-is a **successful** "not connected within five hops", not an error. It renders an informative
-empty state.
+---
 
-## Screens
+## Five API details this app is built around
 
-| Route                        | What it does                                                              |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| `/register`, `/login`        | Client validation mirroring the backend; 409 maps onto the email field; a 401 shows one neutral message and never reveals which field was wrong |
-| `/onboarding`                | Pick a target role, then tick current skills from a searchable, category-grouped list |
-| `/dashboard`                 | Progress ring, ordered next steps, removable skill chips, AI panel        |
-| `/skills`, `/skills/:id`     | Catalogue with search and category filters; detail shows prerequisites, unlocks, technologies and resources, all traversable |
-| `/roles`, `/roles/:id`       | Role list and detail with required skills, hiring companies, and a link to the skill tree |
-| `/graph`                     | Force-directed view of `GET /api/graph/me`, colour-coded by node type, arrows per relationship type, legend and filters |
-| `/roles/:id/skill-tree`      | The same explorer rooted at a role — explore a path before committing to it |
-| `/learning-path`             | Two skill pickers and the resulting chain as a stepper with hop count      |
+These are the things that break a naive implementation. Each one has a deliberate answer here:
 
-The graph routes are lazy-loaded: the force-graph renderer is most of the bundle weight and
-only those two screens need it.
+| #   | The trap                                                                                            | What this app does                                                                                                                                                                                             |
+| --- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1️⃣  | `skill-gap` and `recommendedSkills` return skill **names**, not ids — you cannot link them directly | `GET /api/skills` is fetched **once** with an infinite `staleTime` and turned into a `Map<name, Skill>` by [src/lib/skillIndex.js](src/lib/skillIndex.js). Unresolvable names degrade to a non-clickable chip. |
+| 2️⃣  | **Register does not log you in** — `201` with a message and no token                                | `signUp()` chains `POST /api/auth/login` itself, so the user sees one action.                                                                                                                                  |
+| 3️⃣  | **`targetRole` is `null`** until picked — object-null in `/users/me`, string-null in `/skill-gap`   | The empty state was built first. Every list has a designed "nothing yet" that points at the next action.                                                                                                       |
+| 4️⃣  | `DELETE /users/me/skills/{id}` returns **204 with an empty body** — `response.json()` throws        | The client returns `null` for 204 and never parses it. A test spies on `response.json` to prove it is never called.                                                                                            |
+| 5️⃣  | `missingSkills` is **topologically sorted server-side**; re-sorting destroys the meaning            | Rendered as an ordered stepper in arrival order. Two tests lock it in — one on the normaliser, one on the rendered DOM.                                                                                        |
+
+Plus one more worth knowing: **an empty learning path is a success.**
+`{"length": 0, "steps": []}` means "not connected within five hops" and renders as an empty
+state, never an error toast.
+
+**Every mutation invalidates `['profile']` and `['skill-gap']`** — the gap is derived
+server-side from your skills and target role, so it goes stale the moment either changes.
+
+---
 
 ## Tests
 
 ```bash
-npm test
+npm test          # 46 tests, 5 files
 ```
 
-Covers the auth flow (including the register-then-login chain and the neutral 401 message), the
-name-to-id resolver, skill-gap order preservation in both the normaliser and the rendered DOM,
-the normalisers against null and missing fields, and the fetch client's token handling, 401
-behaviour, and 204 empty-body case.
+| Suite                    | Locks in                                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `authFlow.test.jsx`      | Register → auto-login chain, token storage, the neutral 401 message, 409 → email field, 400 `details` → per-field errors, client validation short-circuiting the network |
+| `skillIndex.test.js`     | Name → id resolution, case/whitespace tolerance, `null` for unknown names, **order preservation**                                                                        |
+| `shapes.test.js`         | Normalisers against `null` `targetRole`, missing arrays, absent payloads; skill-gap and path ordering                                                                    |
+| `client.test.js`         | Bearer token attachment, error-envelope parsing, 401 → token cleared, **204 without `response.json()`**, unreachable backend → `NetworkError`                            |
+| `DashboardPage.test.jsx` | Rendered stepper order **equals** the payload and is **not** alphabetical; resolvable names link, unresolvable ones stay plain; the null-target-role empty state         |
 
-## A note on token storage
+---
 
-The JWT is kept in memory and mirrored to `localStorage`. That is readable by any XSS on the
+## Scripts
+
+| Command              | Does                                       |
+| -------------------- | ------------------------------------------ |
+| `npm run dev`        | Dev server on **5173** (strict)            |
+| `npm run build`      | Production build into `dist/`              |
+| `npm run preview`    | Serve the built output                     |
+| `npm test`           | Vitest, single run                         |
+| `npm run test:watch` | Vitest in watch mode                       |
+| `npm run lint`       | ESLint (react, react-hooks, react-refresh) |
+| `npm run format`     | Prettier, write                            |
+
+**Bundle:** the force-graph renderer is ~2/3 of the weight and only two routes need it, so
+`/graph` and `/roles/:id/skill-tree` are lazy-loaded behind a skeleton.
+
+```
+index.js            393 kB │ gzip: 122 kB   ← every other screen
+NodeDetailPanel.js  195 kB │ gzip:  65 kB   ← loaded only when you open a graph
+```
+
+**Accessibility and UX baseline:** labelled inputs with `aria-describedby` errors, visible focus
+rings everywhere, `Escape` closes modals with focus returned to the opener, loading **skeletons**
+rather than bare spinners, a designed empty state on every list, and layouts responsive down to
+768px.
+
+---
+
+## Security note on token storage
+
+The JWT is kept **in memory and mirrored to `localStorage`**. That is readable by any XSS on the
 page. In production the right answer is an `httpOnly` cookie set by the backend; `localStorage`
-is used here because this backend returns the token in the login response body. Expiry is
-checked client-side from the `exp` claim only to avoid a pointless round trip — authorisation
-is always the server's decision.
+is used here because this backend returns the token in the login response body.
+
+Expiry is checked client-side from the `exp` claim **only** to avoid a pointless round trip with
+a token already known to be dead — authorisation is always the server's decision, never this
+app's.
