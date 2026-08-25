@@ -38,7 +38,8 @@ export default [
     languageOptions: { globals: { ...globals.node, ...globals.vitest } },
   },
   {
-    files: ['*.config.js'],
+    // Vite config and the Vercel serverless proxy both run in Node, not the browser.
+    files: ['*.config.js', 'api/**/*.js'],
     languageOptions: { globals: { ...globals.node } },
   },
   prettier,

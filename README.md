@@ -127,10 +127,43 @@ browser ──HTTPS──► your-app.vercel.app
 
 Everything needed is committed:
 
-| File                               | Role                                                                                                                                                                                          |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [vercel.json](vercel.json)         | Rewrites `/api/*` to the EC2 backend, plus an SPA fallback so deep links like `/skills/skill-java` resolve to `index.html`. Static assets are matched first, so bundles still serve normally. |
-| [.env.production](.env.production) | Sets `VITE_API_BASE_URL` to **empty** for `npm run build`, which is what makes the app issue same-origin `/api/...` calls the rewrite can catch.                                              |
+| File                                 | Role                                                                                                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [api/[...path].js](api/[...path].js) | Serverless proxy for `/api/*`. Forwards to the backend and **normalises the `Origin` header** — see below for why a plain rewrite is not enough.               |
+| [vercel.json](vercel.json)           | SPA fallback so deep links like `/skills/skill-java` resolve to `index.html`. It deliberately excludes `/api/`, so an API path can never fall through to HTML. |
+| [.env.production](.env.production)   | Sets `VITE_API_BASE_URL` to **empty** for `npm run build`, which is what makes the app issue same-origin `/api/...` calls.                                     |
+
+### Why a plain rewrite is not enough
+
+> **Browsers attach an `Origin` header to every request that is not a GET or HEAD — including
+> same-origin POSTs.**
+
+A `rewrites` entry forwards that header untouched, so the backend sees the deployment's origin
+instead of one on its `FRONTEND_URL` allow-list and answers `403 Invalid CORS request`. The
+failure is deceptive: reads keep working, only writes break.
+
+```
+GET  /api/skills    no Origin sent      ──►  200  ✅
+POST /api/auth/…    Origin: https://…   ──►  403  ❌  "Invalid CORS request"
+```
+
+The proxy function presents an origin the backend accepts. That is legitimate here: CORS is a
+browser policy for cross-origin calls, and this hop is server-to-server. The browser's own
+protection is untouched — it only ever talks to this deployment — and real authorisation is the
+JWT, forwarded unchanged. The Vite dev proxy does the same thing via `configure`, which is what
+makes dev tunnels work.
+
+Two environment variables can override it if the backend moves:
+
+| Variable           | Default                 |
+| ------------------ | ----------------------- |
+| `API_PROXY_TARGET` | the EC2 backend         |
+| `API_PROXY_ORIGIN` | `http://localhost:5173` |
+
+**The cleaner fix, if you control the backend:** add the deployed origin to `FRONTEND_URL` and
+restart it. Then the header needs no rewriting and this function can be replaced by a plain
+`rewrites` entry. It is not the default here only because preview deployments get a new URL
+each time, and none of them would be on the list.
 
 ### Deploy to Vercel
 
