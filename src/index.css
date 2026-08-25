@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-ink-950 text-ink-100 antialiased;
+    font-family:
+      'Inter var',
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+  }
+
+  /* Visible focus everywhere - keyboard navigation is a requirement, not a nicety. */
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand-400 ring-offset-2 ring-offset-ink-950;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-ink-800 bg-ink-900/60 p-5 shadow-sm;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-ink-200;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-ink-700 bg-ink-950/60 px-3 py-2 text-sm text-ink-50
+      placeholder:text-ink-500 focus:border-brand-500 focus:outline-none focus:ring-1
+      focus:ring-brand-500 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .link {
+    @apply text-brand-300 underline-offset-2 hover:text-brand-200 hover:underline;
+  }
+}
+
+/* The force graph canvas should never force the page to scroll sideways. */
+.graph-canvas-wrap {
+  @apply overflow-hidden rounded-xl border border-ink-800 bg-ink-950;
+}
