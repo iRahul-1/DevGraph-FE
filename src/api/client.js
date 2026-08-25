@@ -1,7 +1,20 @@
 import { ApiError, NetworkError } from '../lib/errors.js'
 import { clearAuth, getToken } from '../lib/authStorage.js'
 
-const BASE_URL = (import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8080').replace(/\/$/, '')
+/**
+ * The deployed backend, used when VITE_API_BASE_URL is not defined at all.
+ */
+const DEFAULT_BASE_URL = 'http://ec2-54-252-221-1.ap-southeast-2.compute.amazonaws.com:8080'
+
+/**
+ * An explicitly EMPTY VITE_API_BASE_URL means "same origin" - requests go to /api/... on
+ * whatever host is serving the app, and the Vite dev proxy forwards them to the backend.
+ * That is the only arrangement that works behind an HTTPS dev tunnel, where a direct call to
+ * the http:// backend is blocked as mixed content and its origin is not in the backend's
+ * CORS allow-list. An undefined value falls back to the deployed backend.
+ */
+const configured = import.meta.env?.VITE_API_BASE_URL
+const BASE_URL = (configured === undefined ? DEFAULT_BASE_URL : configured).replace(/\/$/, '')
 
 /**
  * Called on any 401 from a protected route. There is no refresh endpoint, so the only
@@ -19,6 +32,38 @@ export const setUnauthorizedHandler = (handler) => {
 const handleUnauthorized = () => {
   clearAuth()
   if (onUnauthorized) onUnauthorized()
+}
+
+/**
+ * The browser hides why a request failed - a dead backend, a CORS rejection and a
+ * mixed-content block all surface as the same opaque TypeError. This picks the most likely
+ * explanation from what we can see, because the wrong hint here costs real debugging time.
+ * @returns {string}
+ */
+function describeNetworkFailure() {
+  const pageIsHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:'
+
+  if (pageIsHttps && BASE_URL.startsWith('http://')) {
+    return (
+      'Blocked: this page is served over HTTPS but the API is configured as ' +
+      BASE_URL +
+      ' (plain HTTP), which browsers refuse to load. Set VITE_API_BASE_URL to an empty ' +
+      'value so requests go through the dev proxy instead, then restart the dev server.'
+    )
+  }
+
+  if (!BASE_URL) {
+    return (
+      'Cannot reach the DevGraph API through the dev proxy. Check that the Vite dev server ' +
+      'is running and that its /api proxy target is reachable.'
+    )
+  }
+
+  return (
+    'Cannot reach the DevGraph API. Check that the backend is running on ' +
+    BASE_URL +
+    ' and that this origin is in its FRONTEND_URL allow-list.'
+  )
 }
 
 /**
@@ -61,11 +106,7 @@ export async function request(path, options = {}) {
     })
   } catch (cause) {
     if (cause?.name === 'AbortError') throw cause
-    throw new NetworkError(
-      'Cannot reach the DevGraph API. Check that the backend is running on ' +
-        BASE_URL +
-        ' and that this origin is in its FRONTEND_URL allow-list.',
-    )
+    throw new NetworkError(describeNetworkFailure())
   }
 
   if (response.status === 401 && auth) {

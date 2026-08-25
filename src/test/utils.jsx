@@ -31,7 +31,10 @@ export function renderWithProviders(ui, { route = '/', queryClient = makeQueryCl
  */
 export function stubFetch(routes) {
   return async (input, init = {}) => {
-    const url = new URL(typeof input === 'string' ? input : input.url)
+    // The client emits relative /api/... paths when VITE_API_BASE_URL is empty (the dev-proxy
+    // setup) and absolute ones otherwise, so a base is supplied for the relative case.
+    const raw = typeof input === 'string' ? input : input.url
+    const url = new URL(raw, 'http://test.local')
     const key = (init.method || 'GET') + ' ' + url.pathname
     const match = routes[key]
     if (!match) {

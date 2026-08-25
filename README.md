@@ -16,7 +16,10 @@ response in it was captured from the live backend and is treated as authoritativ
 ## Table of contents
 
 - [Quick start](#quick-start)
-- [The port is not negotiable](#-the-port-is-not-negotiable)
+- [How requests reach the backend](#how-requests-actually-reach-the-backend)
+- [Running behind a dev tunnel](#running-behind-a-dev-tunnel-or-public-url)
+- [Deploying](#deploying)
+- [CORS, and why the proxy exists](#-cors-and-why-the-proxy-exists)
 - [What the data looks like](#what-the-data-looks-like)
 - [The user journey](#the-user-journey)
 - [Features, screen by screen](#features-screen-by-screen)
@@ -32,15 +35,20 @@ response in it was captured from the live backend and is treated as authoritativ
 
 ```bash
 npm install
-cp .env.example .env     # VITE_API_BASE_URL=http://localhost:8080
-npm run dev              # -> http://localhost:5173
+cp .env.example .env      # already points at the deployed backend
+npm run dev               # -> http://localhost:5173
 ```
 
-Start the backend **first** and confirm it is healthy:
+That is the whole setup — **no local backend needed.** The app talks to the deployed API:
+
+```
+http://ec2-54-252-221-1.ap-southeast-2.compute.amazonaws.com:8080
+```
+
+Confirm it is healthy before blaming the frontend for anything:
 
 ```bash
-./mvnw spring-boot:run
-curl http://localhost:8080/api/health/db
+curl http://ec2-54-252-221-1.ap-southeast-2.compute.amazonaws.com:8080/api/health/db
 # {"status":"UP","graphDatabase":"REACHABLE","aiAssistant":"CONFIGURED"}
 ```
 
@@ -48,26 +56,156 @@ curl http://localhost:8080/api/health/db
 > look like frontend bugs and are not. The app shows a red **"Graph DB unreachable"** badge in
 > the header when this happens, so you find out immediately.
 
+### How requests actually reach the backend
+
+In development the browser never calls the backend directly. It calls `/api/...` on the dev
+server, which forwards to EC2:
+
+```
+browser ──► http://localhost:5173/api/...  ──► vite dev proxy ──► EC2 backend :8080
+             (same origin, no CORS)                               (server-to-server)
+```
+
+This is driven by two variables:
+
+| Variable                | Meaning                                                                                                                                                                |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_API_BASE_URL`     | **Empty** = same-origin `/api/...` through the dev proxy (the dev default). A full URL = the browser calls that host directly, which is what a production build needs. |
+| `VITE_API_PROXY_TARGET` | Where the dev proxy forwards to. Defaults to the EC2 host.                                                                                                             |
+
+To develop against a backend on your own machine, change the **target** and restart the dev
+server — Vite reads `.env` only at boot:
+
+```bash
+# .env
+VITE_API_PROXY_TARGET=http://localhost:8080
+```
+
+### Running behind a dev tunnel or public URL
+
+Sharing your dev server through a VS Code dev tunnel, ngrok, or similar **works out of the box**
+with the default config — but only because of the proxy. Two things break a direct call, and
+both are worth understanding before you change anything:
+
+```
+  ✗  https://your-tunnel.devtunnels.ms  ──►  http://ec2-…:8080
+     ① mixed content: an HTTPS page may not call a plain-HTTP API. The browser
+        blocks it before it is sent, so there is nothing in any server log.
+     ② CORS: the tunnel origin is not in the backend's FRONTEND_URL allow-list,
+        so the preflight comes back 403.
+
+  ✓  https://your-tunnel.devtunnels.ms/api/…  ──►  vite dev server  ──►  http://ec2-…:8080
+     the browser only ever speaks HTTPS to the tunnel; the HTTP hop happens
+     server-side, where neither rule applies.
+```
+
+So: **keep `VITE_API_BASE_URL` empty when using a tunnel.** If you set it to the full EC2 URL,
+you will see _"Cannot reach the DevGraph API"_ on every request, because the browser is refusing
+to make the call at all.
+
+`vite.config.js` also allow-lists `.devtunnels.ms` and `.ngrok-free.app` hosts, since Vite
+otherwise rejects forwarded requests with _"Blocked request. This host is not allowed."_
+
+> **A tunnel only lives as long as your machine does.** It is a public doorway to a process on
+> your laptop — close the lid and there is nothing behind the door. For a URL that survives a
+> shutdown, deploy it (below).
+
 ---
 
-## ⚠️ The port is not negotiable
+## Deploying
+
+The deployed site uses the **same proxy trick as the dev server**, so nothing about the backend
+has to change:
 
 ```
-   ✅  http://localhost:5173  ──────►  backend accepts   (in FRONTEND_URL allow-list)
-   ❌  http://localhost:5174  ──✗───►  opaque CORS error (no backend log, no clue)
+browser ──HTTPS──► your-app.vercel.app
+                     │
+                     ├─ /            the static build
+                     └─ /api/*  ──HTTP──►  ec2-…:8080
+                        (rewritten server-side: no CORS, no mixed content)
 ```
 
-The backend's CORS allow-list is **exact** — no wildcard, credentials enabled — and `5173` is
-what it permits by default. `vite.config.js` therefore sets `strictPort: true`: a port clash
-fails loudly instead of silently sliding to 5174, where every single request would fail with a
-browser CORS error and no server-side trace.
+Everything needed is committed:
 
-To use a different port, change the **backend** and restart it:
+| File                               | Role                                                                                                                                                                                          |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [vercel.json](vercel.json)         | Rewrites `/api/*` to the EC2 backend, plus an SPA fallback so deep links like `/skills/skill-java` resolve to `index.html`. Static assets are matched first, so bundles still serve normally. |
+| [.env.production](.env.production) | Sets `VITE_API_BASE_URL` to **empty** for `npm run build`, which is what makes the app issue same-origin `/api/...` calls the rewrite can catch.                                              |
+
+### Deploy to Vercel
+
+```bash
+npm i -g vercel
+vercel            # first run: link the project, accept the detected Vite settings
+vercel --prod     # ship it
+```
+
+Or connect `iRahul-1/DevGraph-FE` at [vercel.com/new](https://vercel.com/new) and every push to
+`main` deploys itself. Leave the build settings on the detected defaults — `vercel.json` supplies
+the rest. **Do not set `VITE_API_BASE_URL` in the Vercel dashboard**; an env var there overrides
+`.env.production` and would re-break the HTTPS page by pointing it straight at the HTTP backend.
+
+### Check the build locally first
+
+`npm run preview` serves the real production build with the same `/api` proxy in front, so it
+behaves exactly like the deployed site:
+
+```bash
+npm run build
+npm run preview                              # http://localhost:4173
+curl http://localhost:4173/api/health/db     # proxied through to EC2
+```
+
+### If you later move off the proxy
+
+Hosting the frontend somewhere that cannot proxy means the browser calls the backend directly.
+That needs two things, neither of which is true today:
+
+1. The backend served over **HTTPS** (a domain plus Let's Encrypt, or an ALB with an ACM cert) —
+   otherwise an HTTPS page cannot call it at all.
+2. Your deployed origin added to the backend's **`FRONTEND_URL`** allow-list.
+
+Then set `VITE_API_BASE_URL` to that HTTPS backend URL and drop the rewrite.
+
+---
+
+## ⚠️ CORS, and why the proxy exists
+
+The deployed backend's CORS allow-list is **exact** — no wildcard, credentials enabled — and
+`http://localhost:5173` is the only origin it permits. Verified against the live host:
+
+```bash
+curl -X OPTIONS http://ec2-54-252-221-1.ap-southeast-2.compute.amazonaws.com:8080/api/users/me \
+  -H "Origin: http://localhost:5173" \
+  -H "Access-Control-Request-Method: GET" \
+  -H "Access-Control-Request-Headers: authorization,content-type" -D -
+# Access-Control-Allow-Origin:  http://localhost:5173
+# Access-Control-Allow-Methods: GET,POST,PUT,DELETE,OPTIONS
+# Access-Control-Allow-Headers: authorization, content-type
+
+# ...and anything else is rejected outright:
+curl -X OPTIONS …/api/auth/register -H "Origin: https://gl223lsz-5173.inc1.devtunnels.ms" …
+# HTTP/1.1 403
+```
+
+**Routing through the dev proxy removes that constraint entirely**, because the browser only
+ever makes same-origin requests and the backend only ever sees a server-to-server call. That is
+why a dev tunnel works without touching the backend at all.
+
+`strictPort: true` is still set, so a port clash fails loudly rather than silently moving to 5174. That matters in the one case where the proxy is bypassed:
+
+| How you run it                                           | Port matters? | Why                                                      |
+| -------------------------------------------------------- | ------------- | -------------------------------------------------------- |
+| `VITE_API_BASE_URL=` empty (default) — through the proxy | No            | Same-origin requests; CORS never consulted               |
+| `VITE_API_BASE_URL=http://ec2-…:8080` — direct           | **Yes**       | Browser sends `Origin`; only `localhost:5173` is allowed |
+
+To serve this app from some other origin **without** the proxy, that origin must be added to the
+backend's `FRONTEND_URL` and the backend restarted:
 
 ```yaml
 # config/application-local.yml
 frontend:
-  url: http://localhost:3000 # comma-separate multiple origins; wildcards are not supported
+  url: http://localhost:5173,https://your-deployed-frontend # wildcards are not supported
 ```
 
 **Backend environment this app depends on:**

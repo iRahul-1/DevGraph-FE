@@ -99,7 +99,11 @@ describe('request', () => {
       .catch((err) => err)
 
     expect(error).toBeInstanceOf(NetworkError)
-    expect(error.message).toMatch(/FRONTEND_URL/)
+    expect(error.status).toBe(0)
+    // The browser reports a dead backend, a CORS rejection and a mixed-content block
+    // identically, so the message must name the likely cause rather than say "failed".
+    // Which hint applies depends on how VITE_API_BASE_URL is configured for this run.
+    expect(error.message).toMatch(/FRONTEND_URL|dev proxy|HTTPS/)
   })
 })
 
