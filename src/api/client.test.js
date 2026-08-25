@@ -77,6 +77,56 @@ describe('request', () => {
     expect(error.details.email).toBe('Email must be a valid address.')
   })
 
+  // When a request fails without the backend's envelope, something between the browser and
+  // the backend answered instead. A bare "Something went wrong." hides exactly that.
+  describe('a failure that is not the backend error envelope', () => {
+    const failWith = (body, status, contentType = 'text/html') => {
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValue(
+            new Response(body, { status, headers: { 'Content-Type': contentType } }),
+          ),
+      )
+      return request('/api/auth/register', { method: 'POST', body: {}, auth: false })
+        .then(() => null)
+        .catch((err) => err)
+    }
+
+    it('says so when a proxy returns an HTML page instead of API data', async () => {
+      const error = await failWith('<!DOCTYPE html><html><body>404</body></html>', 404)
+      expect(error.message).toMatch(/HTML page instead of API data/)
+      expect(error.message).toMatch(/not reaching the backend/)
+      expect(error.message).not.toBe('Something went wrong.')
+    })
+
+    it('names a gateway timeout as a slow backend rather than a generic failure', async () => {
+      const error = await failWith('', 504)
+      expect(error.status).toBe(504)
+      expect(error.message).toMatch(/did not respond in time/)
+    })
+
+    it('still reports the status when the body is empty and unparseable', async () => {
+      const error = await failWith('not json at all', 500, 'text/plain')
+      expect(error.message).toMatch(/HTTP 500/)
+      expect(error.message).not.toBe('Something went wrong.')
+    })
+
+    it('always prefers the backend message when there is one', async () => {
+      const error = await failWith(
+        JSON.stringify({
+          error: 'CONFLICT',
+          message: 'An account with this email already exists.',
+        }),
+        409,
+        'application/json',
+      )
+      expect(error.message).toBe('An account with this email already exists.')
+      expect(error.isConflict).toBe(true)
+    })
+  })
+
   it('clears the token and calls the handler on a 401 - there is no refresh endpoint', async () => {
     setToken('stale-token')
     const onUnauthorized = vi.fn()

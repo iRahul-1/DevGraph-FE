@@ -134,13 +134,51 @@ export async function request(path, options = {}) {
   if (!response.ok) {
     throw new ApiError({
       error: payload?.error,
-      message: payload?.message,
+      // Falling through to ApiError's own default here would surface a bare
+      // "Something went wrong.", which tells nobody anything and is exactly the case where
+      // the caller most needs a clue: the response did not come from the API at all.
+      message: payload?.message || describeUnexpectedResponse(response.status, text),
       details: payload?.details,
       status: response.status,
     })
   }
 
   return payload
+}
+
+/**
+ * Builds a message for a failed response that did not carry the backend's error envelope.
+ * That normally means something between the browser and the backend answered instead - a
+ * proxy error page, a gateway timeout, or a host returning its own 404 HTML.
+ * @param {number} status
+ * @param {string} text the raw response body
+ * @returns {string}
+ */
+function describeUnexpectedResponse(status, text) {
+  const looksLikeHtml = /^\s*<(?:!doctype|html)/i.test(text || '')
+
+  if (looksLikeHtml) {
+    return (
+      'The server returned an HTML page instead of API data (HTTP ' +
+      status +
+      '). The /api route is most likely not reaching the backend - check the proxy or ' +
+      'rewrite configuration.'
+    )
+  }
+
+  if (status === 502 || status === 504) {
+    return (
+      'The API did not respond in time (HTTP ' +
+      status +
+      '). The backend may be slow or restarting - try again in a moment.'
+    )
+  }
+
+  if (status >= 500) {
+    return 'The API failed with HTTP ' + status + '. Try again in a moment.'
+  }
+
+  return 'The API returned an unexpected HTTP ' + status + ' response.'
 }
 
 export const api = {
